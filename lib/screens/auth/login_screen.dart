@@ -2,10 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../config/app_config.dart';
 import '../../config/theme.dart';
+import '../../models/app_user.dart';
+import '../../services/api_service.dart';
+import '../../services/auth_service.dart';
+import '../../services/authority_management_service.dart';
 import '../../widgets/gradient_button.dart';
 
 /// Premium login screen for CHARCHA.
 /// Supports both citizen and authority login with email/password.
+///
+/// Backed by the real backend (`POST /api/auth/login`). Demo one-tap logins
+/// use the seeded accounts (password: `password123`).
 class LoginScreen extends StatefulWidget {
   final VoidCallback onLogin;
   final VoidCallback onRegisterTap;
@@ -28,6 +35,15 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _isLoading = false;
 
   @override
+  void initState() {
+    super.initState();
+    // Pre-fetch authority accounts so the demo-login section is populated.
+    AuthorityManagementService.instance.load().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
@@ -38,12 +54,37 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isLoading = true);
-    // Simulate API call
-    await Future.delayed(const Duration(milliseconds: 1200));
-    if (mounted) {
-      setState(() => _isLoading = false);
-      widget.onLogin();
+    try {
+      await AuthService.instance.login(
+        email: _emailController.text,
+        password: _passwordController.text,
+      );
+      if (mounted) widget.onLogin();
+    } on ApiException catch (e) {
+      if (mounted) _showError(e.message);
+    } catch (e) {
+      if (mounted) _showError('Login failed. Please try again.');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  /// Populates the input fields using a seeded account (password: password123).
+  void _demoLogin(String email) {
+    setState(() {
+      _emailController.text = email;
+      _passwordController.text = 'password123';
+    });
+  }
+
+  void _showError(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: AppTheme.error,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   @override
@@ -246,12 +287,18 @@ class _LoginScreenState extends State<LoginScreen> {
                             title: 'Continue as Citizen',
                             subtitle: 'Report issues, support community',
                             color: AppTheme.textPrimary,
-                            onTap: () {
-                              _emailController.text = 'aarav.sharma@email.com';
-                              _passwordController.text = 'demo123';
-                            },
+                            onTap: _isLoading
+                                ? null
+                                : () => _demoLogin('aarav.sharma@email.com'),
                           ),
 
+                          const SizedBox(height: 12),
+
+                          // Authority demo logins (doc §5.1.11.1)
+                          _AuthorityDemoLogins(
+                            isLoading: _isLoading,
+                            onTap: _demoLogin,
+                          ),
                           const SizedBox(height: 24),
 
                           // Register link
@@ -305,7 +352,7 @@ class _LoginScreenState extends State<LoginScreen> {
     required String title,
     required String subtitle,
     required Color color,
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
   }) {
     return GestureDetector(
       onTap: onTap,
@@ -351,6 +398,155 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
             ),
             Icon(Icons.arrow_forward_ios, size: 14, color: color),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Authority demo login section (doc §5.1.11.1).
+///
+/// Pre-created seeded accounts for Super Admin, Department Head, and Ward
+/// Officer — lets judges explore each role's view instantly. Reads from the
+/// backend via [AuthorityManagementService].
+class _AuthorityDemoLogins extends StatelessWidget {
+  final bool isLoading;
+  final void Function(String email) onTap;
+
+  const _AuthorityDemoLogins({required this.isLoading, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final authorities = AuthorityManagementService.instance.authorities;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E3A8A).withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+            color: const Color(0xFF1E3A8A).withValues(alpha: 0.15)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.shield_outlined,
+                  size: 16, color: Color(0xFF1E3A8A)),
+              const SizedBox(width: 6),
+              const Text(
+                'Authority Console (Demo)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF1E3A8A),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'One-tap login as a verified authority role.',
+            style: TextStyle(
+              fontSize: 11,
+              color: AppTheme.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (authorities.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                isLoading ? 'Loading authority accounts…' : 'No authority accounts found.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: AppTheme.textHint,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            )
+          else
+            ...authorities.map(
+              (u) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _AuthorityLoginTile(
+                  user: u,
+                  isLoading: isLoading,
+                  onTap: () => onTap(u.email),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AuthorityLoginTile extends StatelessWidget {
+  final AppUser user;
+  final bool isLoading;
+  final VoidCallback onTap;
+
+  const _AuthorityLoginTile({
+    required this.user,
+    required this.isLoading,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final u = user;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: isLoading ? null : onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: AppTheme.divider),
+        ),
+        child: Row(
+          children: [
+            CircleAvatar(
+              radius: 16,
+              backgroundColor: const Color(0xFF1E3A8A).withValues(alpha: 0.1),
+              child: Text(u.roleEmoji, style: const TextStyle(fontSize: 16)),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    u.roleLabel,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    '${u.name} · ${u.department ?? u.ward ?? 'City-wide'}',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: AppTheme.textSecondary,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            isLoading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.login,
+                    size: 16, color: Color(0xFF1E3A8A)),
           ],
         ),
       ),

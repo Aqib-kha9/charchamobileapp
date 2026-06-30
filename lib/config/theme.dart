@@ -72,6 +72,16 @@ class AppTheme {
   static const Color border = Color(0xFFE0E0E0);
 
   // =====================
+  // Semantic Aliases
+  // =====================
+
+  /// Alias for [danger] — used by form error states and snackbars.
+  static const Color error = danger;
+
+  /// Alias for [accent] — the secondary brand color.
+  static const Color secondary = accent;
+
+  // =====================
   // Gradients
   // =====================
 
@@ -346,6 +356,7 @@ class AppTheme {
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent,
         foregroundColor: textPrimary,
+        systemOverlayStyle: darkStatusBar,
         elevation: 0,
         centerTitle: false,
         titleTextStyle: TextStyle(

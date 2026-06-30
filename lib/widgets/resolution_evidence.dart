@@ -29,6 +29,15 @@ class _ResolutionEvidenceState extends State<ResolutionEvidence> {
   }
 
   @override
+  void didUpdateWidget(ResolutionEvidence oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.issue != oldWidget.issue && !widget.issue.hasVerifiedResolution) {
+      // If the parent reverted the state (e.g. API failure), reset the local vote
+      _userVote = null;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final issue = widget.issue;
 

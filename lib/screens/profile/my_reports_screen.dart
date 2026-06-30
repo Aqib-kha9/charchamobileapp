@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import '../../config/theme.dart';
 import '../../models/app_user.dart';
 import '../../models/issue.dart';
-import '../../services/mock_data_service.dart';
+import '../../services/api_service.dart';
 import '../../widgets/issue_card.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/shimmer_card.dart';
@@ -21,6 +20,7 @@ class MyReportsScreen extends StatefulWidget {
 class _MyReportsScreenState extends State<MyReportsScreen> {
   bool _isLoading = true;
   List<Issue> _myIssues = [];
+  String? _error;
 
   @override
   void initState() {
@@ -29,24 +29,26 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
   }
 
   Future<void> _loadData() async {
-    setState(() => _isLoading = true);
-    await Future.delayed(const Duration(milliseconds: 600));
     setState(() {
-      // For mock purposes, if no issues match exactly, just show a subset
-      // so the screen isn't completely empty for demo.
-      final exactMatches = MockDataService.issues
-          .where((issue) => issue.reporterName == widget.user.name)
-          .toList();
-      
-      if (exactMatches.isNotEmpty) {
-        _myIssues = exactMatches;
-      } else {
-        // Fallback for demo: show first 2 issues as "my issues"
-        _myIssues = MockDataService.issues.take(2).toList();
-      }
-      
-      _isLoading = false;
+      _isLoading = true;
+      _error = null;
     });
+    try {
+      final data = await ApiService.instance.get('/issues/my-reports');
+      final issuesList =
+          (data is Map ? data['issues'] : null) as List<dynamic>? ?? [];
+      setState(() {
+        _myIssues = issuesList
+            .map((i) => Issue.fromJson(i as Map<String, dynamic>))
+            .toList();
+        _isLoading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = e.toString();
+        _isLoading = false;
+      });
+    }
   }
 
   @override
@@ -78,6 +80,18 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
                   child: ShimmerCard(),
                 ),
               )
+            : _error != null
+                ? SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    child: SizedBox(
+                      height: 500,
+                      child: EmptyState(
+                        icon: Icons.cloud_off_rounded,
+                        title: 'Couldn\'t load reports',
+                        subtitle: '$_error\n\nPull down to retry.',
+                      ),
+                    ),
+                  )
             : _myIssues.isEmpty
                 ? const SingleChildScrollView(
                     physics: AlwaysScrollableScrollPhysics(),

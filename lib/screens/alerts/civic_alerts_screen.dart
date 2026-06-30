@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import '../../config/theme.dart';
 import '../../models/app_user.dart';
 import '../../models/civic_alert.dart';
-import '../../services/mock_data_service.dart';
+import '../../services/api_service.dart';
 import '../../widgets/alert_card.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/shimmer_card.dart';
@@ -23,6 +22,7 @@ class _CivicAlertsScreenState extends State<CivicAlertsScreen> {
   bool _isLoading = true;
   List<CivicAlert> _alerts = [];
   String _selectedFilter = 'All';
+  String? _error;
 
   /// Alert type filters with high-quality icons.
   final List<Map<String, dynamic>> _filters = [
@@ -41,12 +41,35 @@ class _CivicAlertsScreenState extends State<CivicAlertsScreen> {
   }
 
   Future<void> _loadData() async {
-    setState(() => _isLoading = true);
-    await Future.delayed(const Duration(milliseconds: 700));
     setState(() {
-      _alerts = MockDataService.alerts;
-      _isLoading = false;
+      _isLoading = true;
+      _error = null;
     });
+    try {
+      // Pass user location so backend can filter by proximity.
+      final query = <String, String>{};
+      if (widget.user.latitude != 0 && widget.user.longitude != 0) {
+        query['lat'] = widget.user.latitude.toString();
+        query['lng'] = widget.user.longitude.toString();
+      }
+      if (widget.user.areaName != null && widget.user.areaName!.isNotEmpty) {
+        query['areaName'] = widget.user.areaName!;
+      }
+      final data = await ApiService.instance.get('/alerts', query: query);
+      final alertsList =
+          (data is Map ? data['alerts'] : null) as List<dynamic>? ?? [];
+      setState(() {
+        _alerts = alertsList
+            .map((a) => CivicAlert.fromJson(a as Map<String, dynamic>))
+            .toList();
+        _isLoading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = e.toString();
+        _isLoading = false;
+      });
+    }
   }
 
   List<CivicAlert> get _filteredAlerts {
@@ -97,6 +120,15 @@ class _CivicAlertsScreenState extends State<CivicAlertsScreen> {
                   child: const ShimmerList(count: 4),
                 ),
               )
+            else if (_error != null)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: EmptyState(
+                  icon: Icons.cloud_off_rounded,
+                  title: 'Couldn\'t load alerts',
+                  subtitle: '$_error\n\nPull down to retry.',
+                ),
+              )
             else if (_filteredAlerts.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
@@ -113,7 +145,7 @@ class _CivicAlertsScreenState extends State<CivicAlertsScreen> {
                 padding: const EdgeInsets.only(bottom: 100),
                 sliver: SliverList.separated(
                   itemCount: _filteredAlerts.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 4),
+                  separatorBuilder: (_, _) => const SizedBox(height: 4),
                   itemBuilder: (context, index) {
                     final alert = _filteredAlerts[index];
                     return AlertCard(

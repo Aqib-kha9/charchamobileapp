@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../config/theme.dart';
 import '../models/issue.dart';
@@ -7,11 +8,17 @@ import '../models/issue.dart';
 class IssueCard extends StatelessWidget {
   final Issue issue;
   final VoidCallback? onTap;
+  final VoidCallback? onConfirm;
+  final VoidCallback? onSupport;
+  final VoidCallback? onShare;
 
   const IssueCard({
     super.key,
     required this.issue,
     this.onTap,
+    this.onConfirm,
+    this.onSupport,
+    this.onShare,
   });
 
   @override
@@ -61,7 +68,14 @@ class IssueCard extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            const Icon(Icons.ios_share, color: AppTheme.textHint, size: 20),
+                            GestureDetector(
+                              onTap: onShare,
+                              behavior: HitTestBehavior.opaque,
+                              child: const Padding(
+                                padding: EdgeInsets.all(4.0),
+                                child: Icon(Icons.ios_share, color: AppTheme.textHint, size: 20),
+                              ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 2),
@@ -126,14 +140,23 @@ class IssueCard extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(12),
-                  child: Image.network(
-                    issue.imageUrl!,
-                    height: 200,
-                    width: double.infinity,
-                    fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) =>
-                        _imagePlaceholder(),
-                  ),
+                  child: issue.imageUrl!.startsWith('http')
+                      ? Image.network(
+                          issue.imageUrl!,
+                          height: 200,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          errorBuilder: (context, error, stackTrace) =>
+                              _imagePlaceholder(),
+                        )
+                      : Image.file(
+                          File(issue.imageUrl!),
+                          height: 200,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          errorBuilder: (context, error, stackTrace) =>
+                              _imagePlaceholder(),
+                        ),
                 ),
               ),
               const SizedBox(height: 12),
@@ -142,19 +165,19 @@ class IssueCard extends StatelessWidget {
             // ── 4. Civic Tags (Category, Status, Severity) ──
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   _buildSmallTag(
                     text: issue.category,
                     color: AppTheme.categoryColor(issue.category),
                     icon: AppTheme.categoryIcon(issue.category),
                   ),
-                  const SizedBox(width: 8),
                   _buildSmallTag(
                     text: issue.status,
                     color: AppTheme.statusColor(issue.status),
                   ),
-                  const SizedBox(width: 8),
                   _buildSmallTag(
                     text: issue.severity,
                     color: AppTheme.severityColor(issue.severity),
@@ -175,6 +198,7 @@ class IssueCard extends StatelessWidget {
                     count: issue.confirmationCount,
                     isActive: issue.hasConfirmed,
                     activeColor: AppTheme.success,
+                    onTap: onConfirm,
                   ),
                   const SizedBox(width: 24),
                   _socialAction(
@@ -183,6 +207,7 @@ class IssueCard extends StatelessWidget {
                     count: issue.supportCount,
                     isActive: issue.hasSupported,
                     activeColor: AppTheme.accent,
+                    onTap: onSupport,
                   ),
                 ],
               ),
@@ -228,21 +253,29 @@ class IssueCard extends StatelessWidget {
     int? count,
     required bool isActive,
     required Color activeColor,
+    VoidCallback? onTap,
   }) {
     final color = isActive ? activeColor : AppTheme.textSecondary;
-    return Row(
-      children: [
-        Icon(icon, size: 20, color: color),
-        const SizedBox(width: 6),
-        Text(
-          (count != null && count > 0) ? '$label ($count)' : label,
-          style: TextStyle(
-            fontSize: 13,
-            color: color,
-            fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
-          ),
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            Icon(icon, size: 20, color: color),
+            const SizedBox(width: 6),
+            Text(
+              (count != null && count > 0) ? '$label ($count)' : label,
+              style: TextStyle(
+                fontSize: 13,
+                color: color,
+                fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 

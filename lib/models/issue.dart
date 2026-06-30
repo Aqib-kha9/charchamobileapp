@@ -1,3 +1,4 @@
+import '../config/app_config.dart';
 import 'timeline_event.dart';
 
 /// Represents a civic issue reported by a citizen.
@@ -18,6 +19,7 @@ class Issue {
   final String? reporterName;
   final int confirmationCount;
   final int supportCount;
+  final int shareCount;
   final DateTime createdAt;
   final DateTime updatedAt;
   final List<TimelineEvent> timeline;
@@ -40,6 +42,18 @@ class Issue {
   /// Number of citizens who flagged the resolution as still not fixed.
   final int resolutionDisputes;
 
+  // ── Authority governance fields (RBAC / §5.1.11) ──
+  /// Ward/zone this issue belongs to (used for ward-officer scoping).
+  final String ward;
+  /// Name of the officer currently assigned to this issue.
+  final String? assignedOfficer;
+  /// Escalation level: 0 = none, 1 = escalated to Dept Head, 2 = Super Admin.
+  final int escalationLevel;
+  /// Deadline by which action must be taken before auto-escalation.
+  final DateTime? dueAt;
+  /// Whether this issue has breached the inactivity threshold.
+  final bool isOverdue;
+
   const Issue({
     required this.id,
     required this.title,
@@ -57,6 +71,7 @@ class Issue {
     this.reporterName,
     this.confirmationCount = 0,
     this.supportCount = 0,
+    this.shareCount = 0,
     required this.createdAt,
     required this.updatedAt,
     this.timeline = const [],
@@ -68,6 +83,11 @@ class Issue {
     this.hasVerifiedResolution = false,
     this.resolutionVerifications = 0,
     this.resolutionDisputes = 0,
+    this.ward = '',
+    this.assignedOfficer,
+    this.escalationLevel = 0,
+    this.dueAt,
+    this.isOverdue = false,
   });
 
   /// Display name for the reporter (respects anonymity).
@@ -105,9 +125,10 @@ class Issue {
   Issue copyWith({
     String? status,
     int? confirmationCount,
-    int? supportCount,
     bool? hasConfirmed,
+    int? supportCount,
     bool? hasSupported,
+    int? shareCount,
     List<TimelineEvent>? timeline,
     DateTime? updatedAt,
     int? priorityScore,
@@ -116,6 +137,12 @@ class Issue {
     bool? hasVerifiedResolution,
     int? resolutionVerifications,
     int? resolutionDisputes,
+    String? assignedDepartment,
+    String? assignedOfficer,
+    String? ward,
+    int? escalationLevel,
+    DateTime? dueAt,
+    bool? isOverdue,
   }) {
     return Issue(
       id: id,
@@ -129,11 +156,12 @@ class Issue {
       longitude: longitude,
       areaName: areaName,
       suggestedDepartment: suggestedDepartment,
-      assignedDepartment: assignedDepartment,
+      assignedDepartment: assignedDepartment ?? this.assignedDepartment,
       isAnonymous: isAnonymous,
       reporterName: reporterName,
       confirmationCount: confirmationCount ?? this.confirmationCount,
       supportCount: supportCount ?? this.supportCount,
+      shareCount: shareCount ?? this.shareCount,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       timeline: timeline ?? this.timeline,
@@ -147,39 +175,52 @@ class Issue {
       resolutionVerifications:
           resolutionVerifications ?? this.resolutionVerifications,
       resolutionDisputes: resolutionDisputes ?? this.resolutionDisputes,
+      ward: ward ?? this.ward,
+      assignedOfficer: assignedOfficer ?? this.assignedOfficer,
+      escalationLevel: escalationLevel ?? this.escalationLevel,
+      dueAt: dueAt ?? this.dueAt,
+      isOverdue: isOverdue ?? this.isOverdue,
     );
   }
 
   factory Issue.fromJson(Map<String, dynamic> json) {
     return Issue(
-      id: json['_id'] ?? json['id'] ?? '',
-      title: json['title'] ?? '',
-      description: json['description'] ?? '',
-      category: json['category'] ?? 'Other',
-      severity: json['severity'] ?? 'Medium',
-      status: json['status'] ?? 'Reported',
-      imageUrl: json['imageUrl'],
+      id: json['_id']?.toString() ?? json['id']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      category: json['category']?.toString() ?? 'Other',
+      severity: json['severity']?.toString() ?? 'Medium',
+      status: json['status']?.toString() ?? 'Reported',
+      imageUrl: AppConfig.resolveImageUrl(json['imageUrl']),
       latitude: (json['location']?['coordinates']?[1] ?? 0).toDouble(),
       longitude: (json['location']?['coordinates']?[0] ?? 0).toDouble(),
-      areaName: json['location']?['areaName'] ?? '',
-      suggestedDepartment: json['suggestedDepartment'],
-      assignedDepartment: json['assignedDepartment'],
-      isAnonymous: json['isAnonymous'] ?? false,
-      reporterName: json['reporterName'],
-      confirmationCount: json['confirmationCount'] ?? 0,
-      supportCount: json['supportCount'] ?? 0,
-      createdAt: DateTime.parse(json['createdAt'] ?? DateTime.now().toIso8601String()),
-      updatedAt: DateTime.parse(json['updatedAt'] ?? DateTime.now().toIso8601String()),
+      areaName: json['location']?['areaName']?.toString() ?? '',
+      suggestedDepartment: json['suggestedDepartment']?.toString(),
+      assignedDepartment: json['assignedDepartment']?.toString(),
+      isAnonymous: json['isAnonymous'] == true,
+      reporterName: json['reporterName']?.toString(),
+      confirmationCount: (json['confirmationCount'] ?? 0).toInt(),
+      hasConfirmed: json['hasConfirmed'] == true,
+      supportCount: (json['supportCount'] ?? 0).toInt(),
+      hasSupported: json['hasSupported'] == true,
+      shareCount: (json['shareCount'] ?? 0).toInt(),
+      createdAt: DateTime.parse(json['createdAt']?.toString() ?? DateTime.now().toIso8601String()),
+      updatedAt: DateTime.parse(json['updatedAt']?.toString() ?? DateTime.now().toIso8601String()),
       timeline: (json['timeline'] as List<dynamic>?)
               ?.map((e) => TimelineEvent.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
-      priorityScore: json['priorityScore'] ?? 0,
-      resolutionImageUrl: json['resolutionImageUrl'],
-      resolutionNote: json['resolutionNote'],
-      hasVerifiedResolution: json['hasVerifiedResolution'] ?? false,
-      resolutionVerifications: json['resolutionVerifications'] ?? 0,
-      resolutionDisputes: json['resolutionDisputes'] ?? 0,
+      priorityScore: (json['priorityScore'] ?? 0).toInt(),
+      resolutionImageUrl: AppConfig.resolveImageUrl(json['resolutionImageUrl']),
+      resolutionNote: json['resolutionNote']?.toString(),
+      hasVerifiedResolution: json['hasVerifiedResolution'] == true,
+      resolutionVerifications: (json['resolutionVerificationCount'] ?? 0).toInt(),
+      resolutionDisputes: (json['resolutionDisputeCount'] ?? 0).toInt(),
+      ward: json['ward']?.toString() ?? '',
+      assignedOfficer: json['assignedOfficer']?.toString(),
+      escalationLevel: (json['escalationLevel'] ?? 0).toInt(),
+      dueAt: json['dueAt'] != null ? DateTime.parse(json['dueAt'].toString()) : null,
+      isOverdue: json['isOverdue'] == true,
     );
   }
 }

@@ -1,14 +1,13 @@
 import 'package:flutter/material.dart';
 import '../../config/theme.dart';
 import '../../models/app_user.dart';
-import '../../widgets/stat_card.dart';
-import '../../widgets/gradient_button.dart';
 import '../../widgets/impact_score_card.dart';
 import '../directory/authority_directory_screen.dart';
 import 'my_reports_screen.dart';
+import '../../services/api_service.dart';
 
 /// Profile screen — shows user info and contribution stats.
-class ProfileScreen extends StatelessWidget {
+class ProfileScreen extends StatefulWidget {
   final AppUser user;
   final VoidCallback onLogout;
 
@@ -19,11 +18,59 @@ class ProfileScreen extends StatelessWidget {
   });
 
   @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  late AppUser _currentUser;
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentUser = widget.user;
+    _fetchProfile();
+  }
+
+  @override
+  void didUpdateWidget(covariant ProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user.areaName != widget.user.areaName ||
+        oldWidget.user.impactScore != widget.user.impactScore) {
+      setState(() {
+        _currentUser = widget.user;
+      });
+    }
+  }
+
+  Future<void> _fetchProfile() async {
+    setState(() => _isLoading = true);
+    try {
+      final res = await ApiService.instance.get('/auth/me');
+      if (res != null && res['user'] != null) {
+        if (mounted) {
+          setState(() {
+            _currentUser = AppUser.fromJson(res['user'] as Map<String, dynamic>);
+          });
+        }
+      }
+    } catch (e) {
+      // Silently fail, keep using current data
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppTheme.background,
-      body: CustomScrollView(
-        slivers: [
+      body: RefreshIndicator(
+        onRefresh: _fetchProfile,
+        color: AppTheme.primary,
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
           // ── App Bar ──
           SliverAppBar(
             backgroundColor: AppTheme.background,
@@ -54,7 +101,7 @@ class ProfileScreen extends StatelessWidget {
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: ImpactScoreCard(user: user),
+              child: ImpactScoreCard(user: _currentUser),
             ),
           ),
 
@@ -77,11 +124,11 @@ class ProfileScreen extends StatelessWidget {
                   Row(
                     children: [
                       Expanded(
-                        child: _statItem('Reports', '${user.reportsSubmitted}', Icons.report_outlined, AppTheme.textPrimary),
+                        child: _statItem('Reports', '${_currentUser.reportsSubmitted}', Icons.report_outlined, AppTheme.textPrimary),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
-                        child: _statItem('Resolved', '${user.issuesResolved}', Icons.check_circle_outline, AppTheme.success),
+                        child: _statItem('Resolved', '${_currentUser.issuesResolved}', Icons.check_circle_outline, AppTheme.success),
                       ),
                     ],
                   ),
@@ -89,11 +136,11 @@ class ProfileScreen extends StatelessWidget {
                   Row(
                     children: [
                       Expanded(
-                        child: _statItem('Verified', '${user.verificationsSubmitted}', Icons.verified_outlined, AppTheme.info),
+                        child: _statItem('Verified', '${_currentUser.verificationsSubmitted}', Icons.verified_outlined, AppTheme.info),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
-                        child: _statItem('Confirmed', '${user.confirmationsSubmitted}', Icons.thumb_up_alt_outlined, AppTheme.accent),
+                        child: _statItem('Confirmed', '${_currentUser.confirmationsSubmitted}', Icons.thumb_up_alt_outlined, AppTheme.accent),
                       ),
                     ],
                   ),
@@ -128,15 +175,9 @@ class ProfileScreen extends StatelessWidget {
                     child: Column(
                       children: [
                         _menuTile(
-                          icon: Icons.person_outline,
-                          title: 'Edit Profile',
-                          color: AppTheme.textPrimary,
-                          showBorder: true,
-                        ),
-                        _menuTile(
                           icon: Icons.location_on_outlined,
                           title: 'My Location',
-                          subtitle: user.areaName ?? 'Not set',
+                          subtitle: _currentUser.areaName ?? 'Not set',
                           color: AppTheme.textPrimary,
                           showBorder: true,
                         ),
@@ -149,7 +190,7 @@ class ProfileScreen extends StatelessWidget {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) => MyReportsScreen(user: user),
+                                builder: (_) => MyReportsScreen(user: _currentUser),
                               ),
                             );
                           },
@@ -158,21 +199,15 @@ class ProfileScreen extends StatelessWidget {
                           icon: Icons.account_balance_outlined,
                           title: 'Authority Directory',
                           color: AppTheme.textPrimary,
-                          showBorder: true,
+                          showBorder: false,
                           onTap: () {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) => const AuthorityDirectoryScreen(),
+                                builder: (_) => AuthorityDirectoryScreen(user: _currentUser),
                               ),
                             );
                           },
-                        ),
-                        _menuTile(
-                          icon: Icons.help_outline,
-                          title: 'Help & Support',
-                          color: AppTheme.textPrimary,
-                          showBorder: false,
                         ),
                       ],
                     ),
@@ -205,7 +240,7 @@ class ProfileScreen extends StatelessWidget {
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  onPressed: onLogout,
+                  onPressed: widget.onLogout,
                 ),
               ),
             ),
@@ -213,6 +248,7 @@ class ProfileScreen extends StatelessWidget {
 
           const SliverToBoxAdapter(child: SizedBox(height: 80)),
         ],
+      ),
       ),
     );
   }
@@ -232,14 +268,14 @@ class ProfileScreen extends StatelessWidget {
               shape: BoxShape.circle,
               border: Border.all(color: AppTheme.border.withValues(alpha: 0.5)),
             ),
-            child: user.avatarUrl != null
+            child: _currentUser.avatarUrl != null
                 ? ClipOval(
-                    child: Image.network(user.avatarUrl!, fit: BoxFit.cover),
+                    child: Image.network(_currentUser.avatarUrl!, fit: BoxFit.cover),
                   )
                 : Center(
                     child: Text(
-                      user.name.isNotEmpty
-                          ? user.name.substring(0, 1).toUpperCase()
+                      _currentUser.name.isNotEmpty
+                          ? _currentUser.name.substring(0, 1).toUpperCase()
                           : '?',
                       style: const TextStyle(
                         fontSize: 40,
@@ -251,7 +287,7 @@ class ProfileScreen extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           Text(
-            user.name,
+            _currentUser.name,
             style: const TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w900,
@@ -268,7 +304,7 @@ class ProfileScreen extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: user.isAuthority
+                  color: _currentUser.isAuthority
                       ? AppTheme.accent.withValues(alpha: 0.1)
                       : AppTheme.primary.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(20),
@@ -277,17 +313,17 @@ class ProfileScreen extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      user.isAuthority ? Icons.shield : Icons.person,
+                      _currentUser.isAuthority ? Icons.shield : Icons.person,
                       size: 14,
-                      color: user.isAuthority ? AppTheme.accent : AppTheme.primary,
+                      color: _currentUser.isAuthority ? AppTheme.accent : AppTheme.primary,
                     ),
                     const SizedBox(width: 4),
                     Text(
-                      user.isAuthority ? 'Authority' : 'Citizen',
+                      _currentUser.isAuthority ? 'Authority' : 'Citizen',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: user.isAuthority ? AppTheme.accent : AppTheme.primary,
+                        color: _currentUser.isAuthority ? AppTheme.accent : AppTheme.primary,
                       ),
                     ),
                   ],
@@ -305,10 +341,10 @@ class ProfileScreen extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(user.reputationEmoji, style: const TextStyle(fontSize: 14)),
+                    Text(_currentUser.reputationEmoji, style: const TextStyle(fontSize: 14)),
                     const SizedBox(width: 4),
                     Text(
-                      user.reputationBadge,
+                      _currentUser.reputationBadge,
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -320,10 +356,10 @@ class ProfileScreen extends StatelessWidget {
               ),
             ],
           ),
-          if (user.department != null) ...[
+          if (_currentUser.department != null) ...[
             const SizedBox(height: 12),
             Text(
-              user.department!,
+              _currentUser.department!,
               style: const TextStyle(
                 fontSize: 14,
                 color: AppTheme.textSecondary,

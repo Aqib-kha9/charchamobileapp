@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../config/theme.dart';
+import '../../models/department.dart';
+import '../../services/api_service.dart';
+import '../../services/auth_service.dart';
+import '../../services/authority_management_service.dart';
 import '../../widgets/gradient_button.dart';
 
 /// Premium registration screen for CHARCHA.
@@ -24,19 +28,37 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _emailController = TextEditingController();
   final _phoneController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _designationController = TextEditingController();
+  final _wardController = TextEditingController();
   String _selectedRole = 'citizen';
-  String? _selectedDepartment;
+  Department? _selectedDepartment;
   bool _obscurePassword = true;
   bool _isLoading = false;
   bool _acceptTerms = false;
 
-  final List<Map<String, dynamic>> _departments = [
-    {'name': 'Nagar Nigam Lucknow', 'icon': Icons.location_city},
-    {'name': 'Public Works Department (PWD)', 'icon': Icons.construction},
-    {'name': 'Jal Nigam Uttar Pradesh', 'icon': Icons.water_drop},
-    {'name': 'Lucknow Electricity Supply (LES)', 'icon': Icons.bolt},
-    {'name': 'Traffic Police Lucknow', 'icon': Icons.traffic},
-  ];
+  List<Department> _departments = [];
+  bool _loadingDepartments = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDepartments();
+  }
+
+  Future<void> _loadDepartments() async {
+    setState(() => _loadingDepartments = true);
+    try {
+      await AuthorityManagementService.instance.load(force: true);
+      if (mounted) {
+        setState(() {
+          _departments = AuthorityManagementService.instance.departments;
+          _loadingDepartments = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingDepartments = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -44,37 +66,77 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _emailController.dispose();
     _phoneController.dispose();
     _passwordController.dispose();
+    _designationController.dispose();
+    _wardController.dispose();
     super.dispose();
   }
 
   Future<void> _handleRegister() async {
     if (!_formKey.currentState!.validate()) return;
     if (!_acceptTerms) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please accept the terms to continue'),
-          backgroundColor: AppTheme.danger,
-        ),
-      );
+      _showError('Please accept the terms to continue');
       return;
     }
     if (_selectedRole == 'authority' && _selectedDepartment == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please select your department'),
-          backgroundColor: AppTheme.danger,
-        ),
-      );
+      _showError('Please select your department');
+      return;
+    }
+    if (_selectedRole == 'authority' &&
+        _designationController.text.trim().isEmpty) {
+      _showError('Please enter your designation');
       return;
     }
 
     setState(() => _isLoading = true);
-    // Simulate API call
-    await Future.delayed(const Duration(milliseconds: 1200));
-    if (mounted) {
-      setState(() => _isLoading = false);
-      widget.onRegister();
+
+    try {
+      // Map UI role to backend role. Authority self-registration creates a
+      // ward_officer account (entry-level authority).
+      final backendRole =
+          _selectedRole == 'authority' ? 'ward_officer' : 'citizen';
+
+      await AuthService.instance.register(
+        name: _nameController.text.trim(),
+        email: _emailController.text.trim(),
+        password: _passwordController.text,
+        role: backendRole,
+        phone: _phoneController.text.trim(),
+        department: _selectedRole == 'authority'
+            ? _selectedDepartment?.name
+            : null,
+        designation: _selectedRole == 'authority'
+            ? _designationController.text.trim()
+            : null,
+        ward: _selectedRole == 'authority' &&
+                _wardController.text.trim().isNotEmpty
+            ? _wardController.text.trim()
+            : null,
+      );
+
+      if (mounted) {
+        setState(() => _isLoading = false);
+        widget.onRegister();
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _isLoading = false);
+        _showError(e.message);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoading = false);
+        _showError('Registration failed. Please try again.');
+      }
     }
+  }
+
+  void _showError(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: AppTheme.danger,
+      ),
+    );
   }
 
   @override
@@ -133,6 +195,34 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 ),
               ),
               const SizedBox(height: 28),
+
+              // ── Role Selection ──
+              _buildLabel('I am a'),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _roleCard(
+                      role: 'citizen',
+                      title: 'Citizen',
+                      subtitle: 'Report & track issues',
+                      icon: Icons.person_outline,
+                      color: AppTheme.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _roleCard(
+                      role: 'authority',
+                      title: 'Authority',
+                      subtitle: 'Resolve & manage',
+                      icon: Icons.shield_outlined,
+                      color: AppTheme.secondary,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
 
               // ── Name ──
               _buildLabel('Full Name'),
@@ -198,13 +288,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 _buildLabel('Department'),
                 const SizedBox(height: 8),
                 GestureDetector(
-                  onTap: _showDepartmentPicker,
+                  onTap: _loadingDepartments ? null : _showDepartmentPicker,
                   child: AbsorbPointer(
                     child: TextFormField(
                       controller: TextEditingController(
-                          text: _selectedDepartment ?? ''),
+                          text: _selectedDepartment?.name ?? ''),
                       decoration: InputDecoration(
-                        hintText: 'Select your department',
+                        hintText: _loadingDepartments
+                            ? 'Loading departments…'
+                            : 'Select your department',
                         prefixIcon: const Icon(Icons.business_outlined),
                         suffixIcon: const Icon(Icons.keyboard_arrow_down),
                         filled: true,
@@ -213,6 +305,37 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             : AppTheme.surfaceVariant,
                       ),
                     ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // ── Designation (authority only) ──
+                _buildLabel('Designation'),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _designationController,
+                  decoration: const InputDecoration(
+                    hintText: 'e.g. Junior Engineer, Sanitary Inspector',
+                    prefixIcon: Icon(Icons.badge_outlined),
+                  ),
+                  validator: (value) {
+                    if (_selectedRole == 'authority' &&
+                        (value == null || value.trim().isEmpty)) {
+                      return 'Please enter your designation';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 16),
+
+                // ── Ward (authority only, optional) ──
+                _buildLabel('Ward (Optional)'),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _wardController,
+                  decoration: const InputDecoration(
+                    hintText: 'e.g. Hazratganj, Gomti Nagar',
+                    prefixIcon: Icon(Icons.location_on_outlined),
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -352,7 +475,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }) {
     final isSelected = _selectedRole == role;
     return GestureDetector(
-      onTap: () => setState(() => _selectedRole = role),
+      onTap: () {
+        if (role == 'authority') {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Authority onboarding is currently invite-only. Please contact your system administrator for access.'),
+              backgroundColor: AppTheme.danger,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          return;
+        }
+        setState(() => _selectedRole = role);
+      },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.all(16),
@@ -393,6 +528,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   void _showDepartmentPicker() {
+    if (_departments.isEmpty) {
+      _showError('No departments available. Please try again later.');
+      return;
+    }
     showModalBottomSheet(
       context: context,
       backgroundColor: AppTheme.surface,
@@ -426,7 +565,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               ),
               const Divider(height: 1),
               ..._departments.map((dept) {
-                final isSelected = _selectedDepartment == dept['name'];
+                final isSelected = _selectedDepartment?.id == dept.id;
                 return ListTile(
                   leading: Container(
                     padding: const EdgeInsets.all(8),
@@ -434,16 +573,22 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       color: AppTheme.primary.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: Icon(dept['icon'] as IconData,
+                    child: const Icon(Icons.business_outlined,
                         color: AppTheme.textPrimary, size: 20),
                   ),
-                  title: Text(dept['name'] as String),
+                  title: Text(dept.name),
+                  subtitle: dept.responsibilityArea.isNotEmpty
+                      ? Text(
+                          dept.responsibilityArea,
+                          style: const TextStyle(fontSize: 12),
+                        )
+                      : null,
                   trailing: isSelected
                       ? const Icon(Icons.check_circle,
                           color: AppTheme.textPrimary)
                       : null,
                   onTap: () {
-                    setState(() => _selectedDepartment = dept['name']);
+                    setState(() => _selectedDepartment = dept);
                     Navigator.pop(context);
                   },
                 );

@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:geocoding/geocoding.dart';
 import '../../config/theme.dart';
 import '../../models/app_user.dart';
 import '../../models/issue.dart';
-import '../../services/mock_data_service.dart';
+import '../../services/api_service.dart';
 import '../../widgets/issue_card.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/shimmer_card.dart';
+import '../alerts/notifications_screen.dart';
 import '../issue/issue_detail_screen.dart';
 import '../report/report_issue_screen.dart';
 
@@ -14,11 +17,13 @@ import '../report/report_issue_screen.dart';
 class CommunityFeedScreen extends StatefulWidget {
   final AppUser user;
   final VoidCallback? onAlertsTap;
+  final VoidCallback? onProfileTap;
 
   const CommunityFeedScreen({
     super.key,
     required this.user,
     this.onAlertsTap,
+    this.onProfileTap,
   });
 
   @override
@@ -27,46 +32,294 @@ class CommunityFeedScreen extends StatefulWidget {
 
 class _CommunityFeedScreenState extends State<CommunityFeedScreen> {
   bool _isLoading = true;
+  bool _hasError = false;
+  String _errorMessage = '';
   List<Issue> _issues = [];
   String? _selectedFilter;
-  final List<String> _filters = [
-    'All',
-    'Reported',
-    'Verified',
-    'In Progress',
-    'Resolved',
-  ];
   bool _isHyperlocal = false;
+  int _unreadNotifications = 0;
+  
+  late String _currentArea;
+  late String _currentCity;
+  late double _currentLat;
+  late double _currentLng;
+  bool _isFetchingLocation = false;
 
   @override
   void initState() {
     super.initState();
+    _currentArea = widget.user.areaName?.split(',').first ?? 'Koramangala';
+    _currentCity = widget.user.areaName?.split(',').last.trim() ?? 'Bengaluru';
+    _currentLat = widget.user.latitude;
+    _currentLng = widget.user.longitude;
     _loadData();
+    _fetchUnreadNotifications();
+  }
+
+  @override
+  void didUpdateWidget(covariant CommunityFeedScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user.latitude != widget.user.latitude ||
+        oldWidget.user.longitude != widget.user.longitude) {
+      _currentArea = widget.user.areaName?.split(',').first ?? _currentArea;
+      _currentCity = widget.user.areaName?.split(',').last.trim() ?? _currentCity;
+      _currentLat = widget.user.latitude;
+      _currentLng = widget.user.longitude;
+      _loadData(); // Reload feed with new precise location
+    }
+  }
+
+  Future<void> _fetchRealLocation() async {
+    setState(() => _isFetchingLocation = true);
+    try {
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+
+      if (permission == LocationPermission.whileInUse || permission == LocationPermission.always) {
+        final position = await Geolocator.getCurrentPosition();
+        final placemarks = await placemarkFromCoordinates(position.latitude, position.longitude);
+        if (placemarks.isNotEmpty) {
+          final place = placemarks.first;
+          
+          String? getValid(String? val) => (val != null && val.trim().isNotEmpty) ? val.trim() : null;
+          
+          setState(() {
+            _currentArea = getValid(place.subLocality) ?? getValid(place.locality) ?? getValid(place.name) ?? _currentArea;
+            if (_currentArea.isEmpty) _currentArea = 'Unknown Area';
+            
+            _currentCity = getValid(place.locality) ?? getValid(place.administrativeArea) ?? _currentCity;
+            if (_currentCity.isEmpty) _currentCity = 'Unknown City';
+            
+            _currentLat = position.latitude;
+            _currentLng = position.longitude;
+          });
+          
+          _loadData(); // Refresh feed based on new location
+          
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Location updated successfully'),
+              backgroundColor: AppTheme.success,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      } else {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Location permission denied')),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not fetch location')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isFetchingLocation = false);
+      }
+    }
+  }
+
+  Future<void> _fetchUnreadNotifications() async {
+    try {
+      final data = await ApiService.instance.get('/notifications?limit=1');
+      if (mounted) {
+        setState(() {
+          _unreadNotifications = (data['unreadCount'] ?? 0) as int;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching unread notifications: $e');
+    }
   }
 
   Future<void> _loadData() async {
-    setState(() => _isLoading = true);
-    await Future.delayed(const Duration(milliseconds: 800));
     setState(() {
-      _issues = MockDataService.issues;
-      _isLoading = false;
+      _isLoading = true;
+      _hasError = false;
+      _errorMessage = '';
     });
+    try {
+      final query = <String, dynamic>{
+        'limit': '50',
+      };
+      if (_isHyperlocal) {
+        query['lat'] = _currentLat.toString();
+        query['lng'] = _currentLng.toString();
+        query['radius'] = '5000'; // 5km
+      } else {
+        if (_currentCity.isNotEmpty && _currentCity != 'Unknown City') {
+          query['areaName'] = _currentCity;
+        }
+      }
+      
+      if (_selectedFilter != null && _selectedFilter != 'All') {
+        query['status'] = _selectedFilter!;
+      }
+      final data = await ApiService.instance.get('/issues', query: query);
+      final List<dynamic> issueList =
+          (data is Map ? data['issues'] : data) as List<dynamic>? ?? [];
+      if (mounted) {
+        setState(() {
+          _issues =
+              issueList.map((e) => Issue.fromJson(e as Map<String, dynamic>)).toList();
+          _isLoading = false;
+        });
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _hasError = true;
+          _errorMessage = e.message;
+        });
+      }
+    } catch (e, stacktrace) {
+      debugPrint('Error loading issues: $e\\n$stacktrace');
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _hasError = true;
+          _errorMessage = 'Failed to load issues: $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _toggleConfirm(Issue issue) async {
+    final bool willConfirm = !issue.hasConfirmed;
+    
+    setState(() {
+      final index = _issues.indexWhere((i) => i.id == issue.id);
+      if (index != -1) {
+        _issues[index] = issue.copyWith(
+          hasConfirmed: willConfirm,
+          confirmationCount: issue.confirmationCount + (willConfirm ? 1 : -1),
+        );
+      }
+    });
+
+    try {
+      await ApiService.instance.post('/issues/${issue.id}/confirm');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(willConfirm ? 'Issue confirmed! Thank you for verifying.' : 'Confirmation removed.'),
+            backgroundColor: willConfirm ? AppTheme.success : AppTheme.textSecondary,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          final index = _issues.indexWhere((i) => i.id == issue.id);
+          if (index != -1) {
+            _issues[index] = issue;
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to confirm: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _toggleSupport(Issue issue) async {
+    final bool willSupport = !issue.hasSupported;
+
+    setState(() {
+      final index = _issues.indexWhere((i) => i.id == issue.id);
+      if (index != -1) {
+        _issues[index] = issue.copyWith(
+          hasSupported: willSupport,
+          supportCount: issue.supportCount + (willSupport ? 1 : -1),
+        );
+      }
+    });
+
+    try {
+      await ApiService.instance.post('/issues/${issue.id}/support');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(willSupport ? 'You supported this issue!' : 'Support removed.'),
+            backgroundColor: willSupport ? AppTheme.accent : AppTheme.textSecondary,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          final index = _issues.indexWhere((i) => i.id == issue.id);
+          if (index != -1) {
+            _issues[index] = issue;
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to support: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _shareIssue(Issue issue) async {
+    final shareText = 'Check out this issue on Charcha: ${issue.title}\\nReported at: ${issue.areaName}';
+    await Clipboard.setData(ClipboardData(text: shareText));
+
+    // Optimistic UI update
+    setState(() {
+      final index = _issues.indexWhere((i) => i.id == issue.id);
+      if (index != -1) {
+        _issues[index] = issue.copyWith(
+          shareCount: issue.shareCount + 1,
+        );
+      }
+    });
+
+    try {
+      await ApiService.instance.post('/issues/${issue.id}/share');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Issue link copied to clipboard!'),
+            backgroundColor: AppTheme.primary,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          final index = _issues.indexWhere((i) => i.id == issue.id);
+          if (index != -1) {
+            _issues[index] = issue;
+          }
+        });
+      }
+    }
   }
 
   List<Issue> get _filteredIssues {
     var filtered = _issues;
-    
-    if (_isHyperlocal) {
-      final userArea = widget.user.areaName?.split(',').first.trim() ?? 'Indiranagar';
-      // For demo purposes, matching any issue that has the area name in it
-      filtered = filtered.where((i) => i.areaName.contains(userArea) || i.areaName.contains('Gomti')).toList(); 
-      // added Gomti just to ensure at least some mock issues show up if userArea has no matches
-    }
-    
+
+    // Hyperlocal filtering is now done server-side via lat/lng query params
+    // in [_loadData], so we only apply the status filter here.
+
     if (_selectedFilter != null && _selectedFilter != 'All') {
       filtered = filtered.where((i) => i.status == _selectedFilter).toList();
     }
-    
+
     return filtered;
   }
 
@@ -117,13 +370,24 @@ class _CommunityFeedScreenState extends State<CommunityFeedScreen> {
                   child: const ShimmerList(count: 3),
                 ),
               )
+            else if (_hasError)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: EmptyState(
+                  icon: Icons.cloud_off_outlined,
+                  title: 'Something went wrong',
+                  subtitle: _errorMessage.isNotEmpty
+                      ? _errorMessage
+                      : 'Pull to refresh and try again.',
+                ),
+              )
             else if (_filteredIssues.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: EmptyState(
                   icon: Icons.inbox_outlined,
-                  title: 'No issues found',
-                  subtitle: 'Check back later or explore other filters.',
+                  title: 'No issues in ${_isHyperlocal ? _currentArea : _currentCity}',
+                  subtitle: 'Be the first to report an issue in your ${_isHyperlocal ? 'area' : 'city'} and help improve your community.',
                 ),
               )
             else
@@ -136,6 +400,9 @@ class _CommunityFeedScreenState extends State<CommunityFeedScreen> {
                     return IssueCard(
                       issue: issue,
                       onTap: () => _openIssueDetail(issue),
+                      onConfirm: () => _toggleConfirm(issue),
+                      onSupport: () => _toggleSupport(issue),
+                      onShare: () => _shareIssue(issue),
                     );
                   },
                 ),
@@ -174,31 +441,43 @@ class _CommunityFeedScreenState extends State<CommunityFeedScreen> {
               Row(
                 children: [
 
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            widget.user.areaName?.split(',').first ?? 'Koramangala',
-                            style: const TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w800,
-                              color: AppTheme.textPrimary,
+                  GestureDetector(
+                    onTap: _fetchRealLocation,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              _isFetchingLocation ? 'Fetching...' : (_currentArea.isNotEmpty ? _currentArea : 'Unknown Area'),
+                              style: const TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.textPrimary,
+                              ),
                             ),
-                          ),
-                          const Icon(Icons.keyboard_arrow_down, color: AppTheme.textPrimary, size: 22),
-                        ],
-                      ),
-                      Text(
-                        widget.user.areaName?.split(',').last.trim() ?? 'Bengaluru',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                          color: AppTheme.textSecondary,
+                            const Icon(Icons.keyboard_arrow_down, color: AppTheme.textPrimary, size: 22),
+                            if (_isFetchingLocation)
+                              const Padding(
+                                padding: EdgeInsets.only(left: 8.0),
+                                child: SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              ),
+                          ],
                         ),
-                      ),
-                    ],
+                        Text(
+                          _currentCity,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -206,26 +485,44 @@ class _CommunityFeedScreenState extends State<CommunityFeedScreen> {
               Row(
                 children: [
                   GestureDetector(
-                    onTap: widget.onAlertsTap,
+                    onTap: () async {
+                      if (widget.onAlertsTap != null) {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => NotificationsScreen(user: widget.user),
+                          ),
+                        );
+                        _fetchUnreadNotifications();
+                      }
+                    },
                     child: Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: Colors.white.withValues(alpha: 0.4),
                         shape: BoxShape.circle,
                       ),
-                      child: const Icon(Icons.notifications, color: AppTheme.textSecondary, size: 24),
+                      child: Badge(
+                        isLabelVisible: _unreadNotifications > 0,
+                        label: Text('$_unreadNotifications'),
+                        backgroundColor: AppTheme.danger,
+                        child: const Icon(Icons.notifications, color: AppTheme.textSecondary, size: 24),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
-                  CircleAvatar(
-                    radius: 22,
-                    backgroundColor: Colors.white.withValues(alpha: 0.8),
-                    backgroundImage: widget.user.avatarUrl != null
-                        ? NetworkImage(widget.user.avatarUrl!)
-                        : null,
-                    child: widget.user.avatarUrl == null
-                        ? const Icon(Icons.person, color: AppTheme.textPrimary)
-                        : null,
+                  GestureDetector(
+                    onTap: widget.onProfileTap,
+                    child: CircleAvatar(
+                      radius: 22,
+                      backgroundColor: Colors.white.withValues(alpha: 0.8),
+                      backgroundImage: widget.user.avatarUrl != null
+                          ? NetworkImage(widget.user.avatarUrl!)
+                          : null,
+                      child: widget.user.avatarUrl == null
+                          ? const Icon(Icons.person, color: AppTheme.textPrimary)
+                          : null,
+                    ),
                   ),
                 ],
               ),
@@ -253,7 +550,12 @@ class _CommunityFeedScreenState extends State<CommunityFeedScreen> {
         children: [
           Expanded(
             child: GestureDetector(
-              onTap: () => setState(() => _isHyperlocal = false),
+              onTap: () {
+                if (_isHyperlocal) {
+                  setState(() => _isHyperlocal = false);
+                  _loadData();
+                }
+              },
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 decoration: BoxDecoration(
@@ -274,7 +576,12 @@ class _CommunityFeedScreenState extends State<CommunityFeedScreen> {
           ),
           Expanded(
             child: GestureDetector(
-              onTap: () => setState(() => _isHyperlocal = true),
+              onTap: () {
+                if (!_isHyperlocal) {
+                  setState(() => _isHyperlocal = true);
+                  _loadData();
+                }
+              },
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 decoration: BoxDecoration(
@@ -320,9 +627,12 @@ class _CommunityFeedScreenState extends State<CommunityFeedScreen> {
           
           return GestureDetector(
             onTap: () {
-              setState(() {
-                _selectedFilter = filter;
-              });
+              if (_selectedFilter != filter) {
+                setState(() {
+                  _selectedFilter = filter;
+                });
+                _loadData();
+              }
             },
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
@@ -388,7 +698,10 @@ class _CommunityFeedScreenState extends State<CommunityFeedScreen> {
               backgroundColor: AppTheme.primary.withValues(alpha: 0.2),
               backgroundImage: widget.user.avatarUrl != null
                   ? NetworkImage(widget.user.avatarUrl!)
-                  : const NetworkImage('https://i.pravatar.cc/150?u=fake'),
+                  : null,
+              child: widget.user.avatarUrl == null
+                  ? const Icon(Icons.person, color: AppTheme.primary, size: 20)
+                  : null,
             ),
             const SizedBox(width: 12),
             Expanded(

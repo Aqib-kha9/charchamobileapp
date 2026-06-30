@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import '../../config/theme.dart';
 import '../../models/app_user.dart';
 import '../../models/heatmap_zone.dart';
-import '../../services/mock_data_service.dart';
+import '../../services/api_service.dart';
 import '../../widgets/heatmap_zone_card.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/shimmer_card.dart';
@@ -23,6 +22,7 @@ class _CommunityHeatmapScreenState extends State<CommunityHeatmapScreen> {
   bool _isLoading = true;
   List<HeatmapZone> _zones = [];
   String _selectedFilter = 'All';
+  String? _error;
 
   final List<Map<String, dynamic>> _filters = [
     {'type': 'All', 'label': 'All Zones', 'icon': Icons.map},
@@ -38,12 +38,26 @@ class _CommunityHeatmapScreenState extends State<CommunityHeatmapScreen> {
   }
 
   Future<void> _loadData() async {
-    setState(() => _isLoading = true);
-    await Future.delayed(const Duration(milliseconds: 700));
     setState(() {
-      _zones = MockDataService.heatmapZones;
-      _isLoading = false;
+      _isLoading = true;
+      _error = null;
     });
+    try {
+      final data = await ApiService.instance.get('/heatmap', query: {'areaName': widget.user.areaName ?? ''});
+      final zonesList =
+          (data is Map ? data['zones'] : null) as List<dynamic>? ?? [];
+      setState(() {
+        _zones = zonesList
+            .map((z) => HeatmapZone.fromJson(z as Map<String, dynamic>))
+            .toList();
+        _isLoading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = e.toString();
+        _isLoading = false;
+      });
+    }
   }
 
   List<HeatmapZone> get _filteredZones {
@@ -51,7 +65,11 @@ class _CommunityHeatmapScreenState extends State<CommunityHeatmapScreen> {
     return _zones.where((z) => z.status == _selectedFilter).toList();
   }
 
-  int get _cityScore => MockDataService.cityHealthScore;
+  int get _cityScore {
+    if (_zones.isEmpty) return 0;
+    final total = _zones.fold<int>(0, (sum, z) => sum + z.healthScore);
+    return (total / _zones.length).round();
+  }
 
   int get _greenCount => _zones.where((z) => z.status == 'green').length;
   int get _yellowCount => _zones.where((z) => z.status == 'yellow').length;
@@ -107,6 +125,15 @@ class _CommunityHeatmapScreenState extends State<CommunityHeatmapScreen> {
                 child: SizedBox(
                   height: MediaQuery.of(context).size.height * 0.5,
                   child: const ShimmerList(count: 3),
+                ),
+              )
+            else if (_error != null)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: EmptyState(
+                  icon: Icons.cloud_off_rounded,
+                  title: 'Couldn\'t load heatmap',
+                  subtitle: '$_error\n\nPull down to retry.',
                 ),
               )
             else if (_filteredZones.isEmpty)

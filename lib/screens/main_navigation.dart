@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
-import '../config/theme.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:geocoding/geocoding.dart';
 import '../models/app_user.dart';
+import '../services/api_service.dart';
 import 'feed/community_feed_screen.dart';
 import 'report/report_issue_screen.dart';
 import 'profile/profile_screen.dart';
-import 'dashboard/authority_dashboard_screen.dart';
-import 'alerts/civic_alerts_screen.dart';
+import 'alerts/notifications_screen.dart';
 import 'directory/authority_directory_screen.dart';
 import 'heatmap/community_heatmap_screen.dart';
 
@@ -27,30 +28,76 @@ class MainNavigation extends StatefulWidget {
 
 class _MainNavigationState extends State<MainNavigation> {
   int _currentIndex = 0;
-
-  late final List<Widget> _citizenScreens;
+  late AppUser _currentUser;
 
   @override
   void initState() {
     super.initState();
-    _citizenScreens = [
+    _currentUser = widget.user;
+    _fetchGlobalLocation();
+  }
+
+  Future<void> _fetchGlobalLocation() async {
+    try {
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+
+      if (permission == LocationPermission.whileInUse || permission == LocationPermission.always) {
+        final position = await Geolocator.getCurrentPosition(
+            desiredAccuracy: LocationAccuracy.high);
+        final placemarks = await placemarkFromCoordinates(
+            position.latitude, position.longitude);
+
+        if (placemarks.isNotEmpty) {
+          final place = placemarks.first;
+          String? getValid(String? val) => (val != null && val.trim().isNotEmpty) ? val.trim() : null;
+          
+          final areaName = [
+            getValid(place.subLocality),
+            getValid(place.locality),
+            getValid(place.administrativeArea),
+          ].where((e) => e != null).join(', ');
+
+          // Update backend
+          final res = await ApiService.instance.put('/auth/me', body: {
+            'latitude': position.latitude,
+            'longitude': position.longitude,
+            'areaName': areaName,
+          });
+
+          if (res != null && res['user'] != null && mounted) {
+            setState(() {
+              _currentUser = AppUser.fromJson(res['user'] as Map<String, dynamic>);
+            });
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to fetch global location: $e');
+    }
+  }
+
+  List<Widget> get _screens => [
       CommunityFeedScreen(
-        user: widget.user,
+        user: _currentUser,
         onAlertsTap: () => Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (_) => CivicAlertsScreen(user: widget.user),
+            builder: (_) => NotificationsScreen(user: _currentUser),
           ),
         ),
+        onProfileTap: () => setState(() => _currentIndex = 4),
       ),
-      const AuthorityDirectoryScreen(),
-      CommunityHeatmapScreen(user: widget.user),
-      ReportIssueScreen(user: widget.user),
-      ProfileScreen(user: widget.user, onLogout: widget.onLogout),
+      AuthorityDirectoryScreen(user: _currentUser),
+      CommunityHeatmapScreen(user: _currentUser),
+      ReportIssueScreen(
+        user: _currentUser,
+        onFeedTap: () => setState(() => _currentIndex = 0),
+      ),
+      ProfileScreen(user: _currentUser, onLogout: widget.onLogout),
     ];
-  }
-
-  List<Widget> get _screens => _citizenScreens;
 
   List<_NavItem> get _items => const [
         _NavItem(icon: Icons.dynamic_feed_outlined, activeIcon: Icons.dynamic_feed, label: 'Feed'),

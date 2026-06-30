@@ -8,7 +8,7 @@ import '../../widgets/severity_badge.dart';
 import '../../widgets/issue_timeline.dart';
 import '../../widgets/priority_badge.dart';
 import '../../widgets/resolution_evidence.dart';
-import 'package:intl/intl.dart';
+import '../../services/api_service.dart';
 
 /// Issue Detail screen — Social post aesthetic for civic issues.
 class IssueDetailScreen extends StatefulWidget {
@@ -34,39 +34,98 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     _issue = widget.issue;
   }
 
-  void _toggleConfirm() {
+  Future<void> _toggleConfirm() async {
+    final bool willConfirm = !_issue.hasConfirmed;
+
+    final oldIssue = _issue;
     setState(() {
-      final newCount = _issue.hasConfirmed
-          ? _issue.confirmationCount - 1
-          : _issue.confirmationCount + 1;
       _issue = _issue.copyWith(
-        confirmationCount: newCount,
-        hasConfirmed: !_issue.hasConfirmed,
+        confirmationCount: _issue.confirmationCount + (willConfirm ? 1 : -1),
+        hasConfirmed: willConfirm,
       );
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(_issue.hasConfirmed
-            ? 'Issue confirmed! Thank you for verifying.'
-            : 'Confirmation removed.'),
-        backgroundColor:
-            _issue.hasConfirmed ? AppTheme.success : AppTheme.textSecondary,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
+
+    try {
+      await ApiService.instance.post('/issues/${_issue.id}/confirm');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(willConfirm ? 'Issue confirmed! Thank you for verifying.' : 'Confirmation removed.'),
+            backgroundColor: willConfirm ? AppTheme.success : AppTheme.textSecondary,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _issue = oldIssue);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to confirm: $e')),
+        );
+      }
+    }
   }
 
-  void _toggleSupport() {
+  Future<void> _toggleSupport() async {
+    final bool willSupport = !_issue.hasSupported;
+
+    final oldIssue = _issue;
     setState(() {
-      final newCount = _issue.hasSupported
-          ? _issue.supportCount - 1
-          : _issue.supportCount + 1;
       _issue = _issue.copyWith(
-        supportCount: newCount,
-        hasSupported: !_issue.hasSupported,
+        supportCount: _issue.supportCount + (willSupport ? 1 : -1),
+        hasSupported: willSupport,
       );
     });
+
+    try {
+      await ApiService.instance.post('/issues/${_issue.id}/support');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(willSupport ? 'You supported this issue!' : 'Support removed.'),
+            backgroundColor: willSupport ? AppTheme.accent : AppTheme.textSecondary,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _issue = oldIssue);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to support: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _shareIssue() async {
+    final shareText = 'Check out this issue on Charcha: ${_issue.title}\\nReported at: ${_issue.areaName}';
+    await Clipboard.setData(ClipboardData(text: shareText));
+
+    final oldIssue = _issue;
+    setState(() {
+      _issue = _issue.copyWith(shareCount: _issue.shareCount + 1);
+    });
+
+    try {
+      await ApiService.instance.post('/issues/${_issue.id}/share');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Issue link copied to clipboard!'),
+            backgroundColor: AppTheme.primary,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _issue = oldIssue);
+      }
+    }
   }
 
   @override
@@ -83,7 +142,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.ios_share),
-            onPressed: () {},
+            onPressed: _shareIssue,
           ),
         ],
       ),
@@ -116,7 +175,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
             const Divider(height: 32, thickness: 8, color: AppTheme.surfaceVariant),
             
             // 6. Resolution Evidence (If resolved)
-            if (_issue.hasResolutionEvidence) ...[
+            if (_issue.isResolved && _issue.hasResolutionEvidence) ...[
               _buildResolutionEvidenceSection(),
               const Divider(height: 32, thickness: 8, color: AppTheme.surfaceVariant),
             ],
@@ -191,7 +250,9 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
                     ),
                     Expanded(
                       child: Text(
-                        _issue.areaName ?? 'Unknown Location',
+                        _issue.areaName.isEmpty
+                            ? 'Unknown Location'
+                            : _issue.areaName,
                         style: const TextStyle(
                           fontSize: 13,
                           color: AppTheme.textHint,
@@ -204,11 +265,6 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
                 ),
               ],
             ),
-          ),
-          // Option menu
-          IconButton(
-            icon: const Icon(Icons.more_horiz, color: AppTheme.textHint),
-            onPressed: () {},
           ),
         ],
       ),
@@ -254,7 +310,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
           _issue.imageUrl!,
           width: double.infinity,
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => Container(
+          errorBuilder: (_, _, _) => Container(
             height: 200,
             color: AppTheme.surfaceVariant,
             child: const Center(child: Icon(Icons.broken_image, size: 40, color: AppTheme.textHint)),
@@ -419,9 +475,13 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
           const SizedBox(height: 16),
           ResolutionEvidence(
             issue: _issue,
-            onVerify: (verified) {
+            onVerify: (verified) async {
+              if (_issue.hasVerifiedResolution) return;
+
+              final oldIssue = _issue;
               setState(() {
                 _issue = _issue.copyWith(
+                  hasVerifiedResolution: true,
                   resolutionVerifications: verified
                       ? _issue.resolutionVerifications + 1
                       : _issue.resolutionVerifications,
@@ -430,19 +490,34 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
                       : _issue.resolutionDisputes,
                 );
               });
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(verified
-                      ? 'Marked as Resolved. Thank you for verifying!'
-                      : 'Marked as Still Not Resolved. We\'ll flag this for re-inspection.'),
-                  backgroundColor: verified
-                      ? AppTheme.success
-                      : AppTheme.warning,
-                  behavior: SnackBarBehavior.floating,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                ),
-              );
+
+              try {
+                await ApiService.instance.post(
+                  '/issues/${_issue.id}/verify-resolution',
+                  body: {'isResolved': verified},
+                );
+
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(verified
+                          ? 'Marked as Resolved. Thank you for verifying!'
+                          : 'Marked as Still Not Resolved. We\'ll flag this for re-inspection.'),
+                      backgroundColor: verified ? AppTheme.success : AppTheme.warning,
+                      behavior: SnackBarBehavior.floating,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  setState(() => _issue = oldIssue);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Verification failed: $e')),
+                  );
+                }
+              }
             },
           ),
         ],
@@ -541,7 +616,6 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
           ],
         ),
       ),
-    );
     );
   }
 

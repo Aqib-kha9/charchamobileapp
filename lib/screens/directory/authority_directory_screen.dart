@@ -1,23 +1,30 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../../config/app_config.dart';
 import '../../config/theme.dart';
-import '../../models/department.dart';
-import '../../services/mock_data_service.dart';
+import '../../models/app_user.dart';
+import '../../services/api_service.dart';
 import '../../widgets/empty_state.dart';
 
 /// Authority Directory screen redesigned to perfectly match the Feed and Alerts screens.
 /// Uses CustomScrollView, seamless gradient header, glassmorphic search, and flat border-based cards.
 class AuthorityDirectoryScreen extends StatefulWidget {
-  const AuthorityDirectoryScreen({super.key});
+  final AppUser user;
+  const AuthorityDirectoryScreen({super.key, required this.user});
 
   @override
-  State<AuthorityDirectoryScreen> createState() => _AuthorityDirectoryScreenState();
+  State<AuthorityDirectoryScreen> createState() =>
+      _AuthorityDirectoryScreenState();
 }
 
 class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
-  List<Department> _departments = [];
+  List<Map<String, dynamic>> _authorities = [];
   String _searchQuery = '';
   bool _isLoading = true;
+  String? _error;
+
+  /// Top citizen from the leaderboard (may be null if no data yet).
+  Map<String, dynamic>? _topCitizen;
+
   final TextEditingController _searchController = TextEditingController();
 
   @override
@@ -33,21 +40,52 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
   }
 
   Future<void> _loadData() async {
-    await Future.delayed(const Duration(milliseconds: 600));
-    if (!mounted) return;
     setState(() {
-      _departments = MockDataService.departments;
-      _isLoading = false;
+      _isLoading = true;
+      _error = null;
     });
+    try {
+      // Fetch authorities and the top citizen in parallel.
+      final results = await Future.wait([
+        ApiService.instance.get('/users/authorities', query: {'areaName': widget.user.areaName ?? ''}),
+        ApiService.instance.get('/users/leaderboard', query: {'limit': '1', 'areaName': widget.user.areaName ?? ''}),
+      ]);
+
+      final authData = results[0];
+      final authList =
+          (authData is Map ? authData['authorities'] : null) as List<dynamic>? ??
+              [];
+
+      final lbData = results[1];
+      final lbList =
+          (lbData is Map ? lbData['leaderboard'] : null) as List<dynamic>? ?? [];
+
+      if (!mounted) return;
+      setState(() {
+        _authorities = authList.map((a) => a as Map<String, dynamic>).toList();
+        _topCitizen =
+            lbList.isNotEmpty ? lbList[0] as Map<String, dynamic> : null;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _isLoading = false;
+      });
+    }
   }
 
-  List<Department> get _filteredDepartments {
-    if (_searchQuery.isEmpty) return _departments;
-    return _departments
-        .where((d) =>
-            d.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-            d.responsibilityArea.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-            d.handledCategories.any((c) => c.toLowerCase().contains(_searchQuery.toLowerCase())))
+  List<Map<String, dynamic>> get _filteredAuthorities {
+    if (_searchQuery.isEmpty) return _authorities;
+    return _authorities
+        .where((a) {
+          final name = (a['name'] as String?)?.toLowerCase() ?? '';
+          final desig = (a['designation'] as String?)?.toLowerCase() ?? '';
+          final dept = (a['department'] as String?)?.toLowerCase() ?? '';
+          final q = _searchQuery.toLowerCase();
+          return name.contains(q) || desig.contains(q) || dept.contains(q);
+        })
         .toList();
   }
 
@@ -72,47 +110,62 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
           systemOverlayStyle: AppTheme.darkStatusBar,
         ),
       ),
-      body: CustomScrollView(
-        slivers: [
-          // ── Gradient Header ──
-          SliverToBoxAdapter(child: _buildHeader(context)),
+      body: RefreshIndicator(
+        onRefresh: _loadData,
+        color: AppTheme.primary,
+        child: CustomScrollView(
+          slivers: [
+            // ── Gradient Header ──
+            SliverToBoxAdapter(child: _buildHeader(context)),
 
-          // ── Search Bar ──
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-              child: _buildSearchBar(),
-            ),
-          ),
-
-          // ── Top Citizen Card ──
-          SliverToBoxAdapter(child: _buildTopCitizenCard()),
-
-          // ── Department List ──
-          if (_isLoading)
-            const SliverFillRemaining(
-              child: Center(child: CircularProgressIndicator(color: AppTheme.primary)),
-            )
-          else if (_filteredDepartments.isEmpty)
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: EmptyState(
-                icon: Icons.search_off_rounded,
-                title: 'No departments found',
-                subtitle: 'Try a different search term.',
-              ),
-            )
-          else
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(0, 16, 0, 100),
-              sliver: SliverList.builder(
-                itemCount: _filteredDepartments.length,
-                itemBuilder: (context, index) {
-                  return _departmentCard(_filteredDepartments[index]);
-                },
+            // ── Search Bar ──
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: _buildSearchBar(),
               ),
             ),
-        ],
+
+            // ── Top Citizen Card ──
+            if (_topCitizen != null)
+              SliverToBoxAdapter(child: _buildTopCitizenCard()),
+
+            // ── Authority List ──
+            if (_isLoading)
+              const SliverFillRemaining(
+                child: Center(
+                    child: CircularProgressIndicator(color: AppTheme.primary)),
+              )
+            else if (_error != null)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: EmptyState(
+                  icon: Icons.cloud_off_rounded,
+                  title: 'Couldn\'t load directory',
+                  subtitle: '$_error\n\nPull down to retry.',
+                ),
+              )
+            else if (_filteredAuthorities.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: EmptyState(
+                  icon: Icons.search_off_rounded,
+                  title: 'No authorities found',
+                  subtitle: 'No authorities are onboarded in your area yet.',
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(0, 16, 0, 100),
+                sliver: SliverList.builder(
+                  itemCount: _filteredAuthorities.length,
+                  itemBuilder: (context, index) {
+                    return _authorityCard(_filteredAuthorities[index]);
+                  },
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -174,10 +227,12 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
         decoration: InputDecoration(
           hintText: 'Search authorities (e.g. Water, PWD)...',
           hintStyle: const TextStyle(color: AppTheme.textHint, fontSize: 14),
-          prefixIcon: const Icon(Icons.search_rounded, color: AppTheme.textSecondary, size: 20),
+          prefixIcon: const Icon(Icons.search_rounded,
+              color: AppTheme.textSecondary, size: 20),
           suffixIcon: _searchQuery.isNotEmpty
               ? IconButton(
-                  icon: const Icon(Icons.clear_rounded, color: AppTheme.textSecondary, size: 20),
+                  icon: const Icon(Icons.clear_rounded,
+                      color: AppTheme.textSecondary, size: 20),
                   onPressed: () {
                     _searchController.clear();
                     setState(() => _searchQuery = '');
@@ -185,13 +240,20 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
                 )
               : null,
           border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         ),
       ),
     );
   }
 
   Widget _buildTopCitizenCard() {
+    final name = _topCitizen!['name'] as String? ?? 'Community Hero';
+    final avatarUrl = _topCitizen!['avatarUrl'] as String?;
+    final resolved = _topCitizen!['issuesResolved'] as int? ?? 0;
+    final impact = _topCitizen!['impactScore'] as int? ?? 0;
+    final resolvedAvatarUrl = AppConfig.resolveImageUrl(avatarUrl);
+
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 24, 16, 8),
       decoration: BoxDecoration(
@@ -218,7 +280,8 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
                 topRight: Radius.circular(24),
               ),
               border: Border(
-                bottom: BorderSide(color: AppTheme.border.withValues(alpha: 0.5)),
+                bottom:
+                    BorderSide(color: AppTheme.border.withValues(alpha: 0.5)),
               ),
             ),
             child: Row(
@@ -229,11 +292,12 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
                     color: Colors.amber.withValues(alpha: 0.2),
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(Icons.emoji_events_rounded, color: Colors.amber, size: 16),
+                  child: const Icon(Icons.emoji_events_rounded,
+                      color: Colors.amber, size: 16),
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'TOP CITIZEN • THIS MONTH',
+                  'TOP CITIZEN • $impact IMPACT',
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w800,
@@ -242,11 +306,43 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
                   ),
                 ),
                 const Spacer(),
-                const Icon(Icons.info_outline_rounded, color: AppTheme.textHint, size: 16),
+                GestureDetector(
+                  onTap: () {
+                    showDialog(
+                      context: context,
+                      builder: (context) => AlertDialog(
+                        backgroundColor: AppTheme.surface,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16)),
+                        title: const Row(
+                          children: [
+                            Icon(Icons.emoji_events_rounded, color: Colors.amber),
+                            SizedBox(width: 8),
+                            Text('Top Citizen'),
+                          ],
+                        ),
+                        content: const Text(
+                          'The Top Citizen is the community member in your area with the highest Impact Score. '
+                          'This score is earned by reporting legitimate issues, verifying others\' reports, and actively contributing to a better neighborhood.',
+                          style: TextStyle(color: AppTheme.textSecondary, height: 1.5),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('Got it',
+                                style: TextStyle(color: AppTheme.primary)),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                  child: const Icon(Icons.info_outline_rounded,
+                      color: AppTheme.textHint, size: 18),
+                ),
               ],
             ),
           ),
-          
+
           // Profile Details
           Padding(
             padding: const EdgeInsets.all(20),
@@ -259,11 +355,28 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
                       padding: const EdgeInsets.all(3),
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        border: Border.all(color: AppTheme.primary.withValues(alpha: 0.3), width: 1.5),
+                        border: Border.all(
+                            color: AppTheme.primary.withValues(alpha: 0.3),
+                            width: 1.5),
                       ),
-                      child: const CircleAvatar(
+                      child: CircleAvatar(
                         radius: 28,
-                        backgroundImage: NetworkImage('https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&fit=crop'),
+                        backgroundColor: AppTheme.surfaceVariant,
+                        backgroundImage: resolvedAvatarUrl.isNotEmpty
+                            ? NetworkImage(resolvedAvatarUrl)
+                            : null,
+                        child: resolvedAvatarUrl.isEmpty
+                            ? Text(
+                                name.isNotEmpty
+                                    ? name[0].toUpperCase()
+                                    : '?',
+                                style: const TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTheme.primary,
+                                ),
+                              )
+                            : null,
                       ),
                     ),
                     Positioned(
@@ -276,33 +389,38 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
                           shape: BoxShape.circle,
                           border: Border.all(color: AppTheme.border),
                         ),
-                        child: const Icon(Icons.verified_rounded, size: 14, color: AppTheme.primary),
+                        child: const Icon(Icons.verified_rounded,
+                            size: 14, color: AppTheme.primary),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(width: 16),
-                
+
                 // Name and Stats
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Vikram Singh',
-                        style: TextStyle(
+                      Text(
+                        name,
+                        style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
                           color: AppTheme.textPrimary,
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                       const SizedBox(height: 8),
                       // Stats Row
                       Row(
                         children: [
-                          _buildStatBadge(Icons.check_circle_rounded, '42 Resolved', AppTheme.success),
+                          _buildStatBadge(Icons.check_circle_rounded,
+                              '$resolved Resolved', AppTheme.success),
                           const SizedBox(width: 8),
-                          _buildStatBadge(Icons.location_on_rounded, 'Indiranagar', AppTheme.textSecondary),
+                          _buildStatBadge(Icons.star_rounded,
+                              '$impact pts', AppTheme.warning),
                         ],
                       ),
                     ],
@@ -342,7 +460,14 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
     );
   }
 
-  Widget _departmentCard(Department dept) {
+  Widget _authorityCard(Map<String, dynamic> auth) {
+    final name = auth['name'] as String? ?? 'Unknown';
+    final designation = auth['designation'] as String? ?? 'Authority';
+    final dept = auth['department'] as String? ?? 'Civic Administration';
+    final isVerified = auth['isVerifiedAuthority'] as bool? ?? false;
+    final email = auth['email'] as String? ?? '';
+    final avatarUrl = AppConfig.resolveImageUrl(auth['avatarUrl'] as String?);
+
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
@@ -350,129 +475,112 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppTheme.border.withValues(alpha: 0.5)),
       ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: () => _showDepartmentDetail(dept),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // ── Header: Avatar, Name, Location ──
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 52,
-                    height: 52,
-                    decoration: BoxDecoration(
-                      color: AppTheme.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(
-                      Icons.account_balance_rounded,
-                      color: AppTheme.primary,
-                      size: 26,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                dept.name,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppTheme.textPrimary,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            const Icon(Icons.verified, color: AppTheme.primary, size: 16),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
-                          children: [
-                            const Icon(Icons.location_on, size: 12, color: AppTheme.textHint),
-                            const SizedBox(width: 4),
-                            Text(
-                              dept.serviceArea,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                color: AppTheme.textSecondary,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              
-              const SizedBox(height: 12),
-              
-              // ── Description ──
-              Text(
-                dept.responsibilityArea,
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: AppTheme.textSecondary,
-                  height: 1.4,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ── Header: Avatar, Name, Designation ──
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  radius: 26,
+                  backgroundColor: AppTheme.primary.withValues(alpha: 0.1),
+                  backgroundImage: avatarUrl.isNotEmpty ? NetworkImage(avatarUrl) : null,
+                  child: avatarUrl.isEmpty
+                      ? Text(
+                          name.isNotEmpty ? name[0].toUpperCase() : '?',
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.primary,
+                          ),
+                        )
+                      : null,
                 ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              name,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.textPrimary,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (isVerified) ...[
+                            const SizedBox(width: 4),
+                            const Icon(Icons.verified,
+                                color: AppTheme.primary, size: 16),
+                          ]
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        designation,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AppTheme.textSecondary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          const Icon(Icons.business,
+                              size: 12, color: AppTheme.textHint),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              dept,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.textHint,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            
+            if (email.isNotEmpty) ...[
               const SizedBox(height: 16),
-              
-              // ── Action Buttons ──
               Row(
                 children: [
                   Expanded(
                     child: _actionButton(
-                      icon: Icons.call_outlined,
-                      label: 'Call',
-                      color: AppTheme.success,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _actionButton(
-                      icon: Icons.language_rounded,
-                      label: 'Website',
+                      icon: Icons.email_outlined,
+                      label: email,
                       color: AppTheme.info,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Container(
-                    width: 40,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: AppTheme.surfaceVariant.withValues(alpha: 0.5),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppTheme.textSecondary),
-                  ),
                 ],
               ),
-            ],
-          ),
+            ]
+          ],
         ),
       ),
     );
   }
 
-  Widget _actionButton({required IconData icon, required String label, required Color color}) {
+  Widget _actionButton(
+      {required IconData icon, required String label, required Color color}) {
     return Container(
       height: 36,
       decoration: BoxDecoration(
@@ -490,228 +598,6 @@ class _AuthorityDirectoryScreenState extends State<AuthorityDirectoryScreen> {
               fontSize: 13,
               fontWeight: FontWeight.w600,
               color: color,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // _socialIcon removed as we use minimal inline icons now.
-
-  void _showDepartmentDetail(Department dept) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: AppTheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (context) {
-        return DraggableScrollableSheet(
-          initialChildSize: 0.85,
-          minChildSize: 0.5,
-          maxChildSize: 0.95,
-          expand: false,
-          builder: (context, scrollController) {
-            return SingleChildScrollView(
-              controller: scrollController,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Handle bar
-                  Center(
-                    child: Container(
-                      margin: const EdgeInsets.only(top: 12, bottom: 16),
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: AppTheme.divider,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  // Header
-                  Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 20),
-                    padding: const EdgeInsets.all(24),
-                    decoration: BoxDecoration(
-                      color: AppTheme.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(24),
-                      border: Border.all(color: AppTheme.primary.withValues(alpha: 0.15)),
-                    ),
-                    child: Column(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: AppTheme.primary.withValues(alpha: 0.1),
-                                blurRadius: 10,
-                                spreadRadius: 2,
-                              )
-                            ],
-                          ),
-                          child: const Icon(Icons.account_balance_rounded, size: 40, color: AppTheme.primary),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          dept.name,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          dept.serviceArea,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  
-                  // Description
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'About Department',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          dept.description,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            color: AppTheme.textSecondary,
-                            height: 1.6,
-                          ),
-                        ),
-                        const SizedBox(height: 28),
-                        
-                        // Contact details
-                        const Text(
-                          'Contact Information',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        _detailRow(Icons.phone_rounded, 'Phone', dept.phone ?? 'N/A'),
-                        _detailRow(Icons.email_rounded, 'Email', dept.email ?? 'N/A'),
-                        _detailRow(Icons.language_rounded, 'Website', dept.website ?? 'N/A'),
-                        _detailRow(Icons.location_on_rounded, 'Address', dept.address ?? 'N/A'),
-                        const SizedBox(height: 28),
-                        
-                        // Categories
-                        const Text(
-                          'Service Categories',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: dept.handledCategories.map((cat) {
-                            final color = AppTheme.categoryColor(cat);
-                            return Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                              decoration: BoxDecoration(
-                                color: color.withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: color.withValues(alpha: 0.2)),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(AppTheme.categoryIcon(cat), size: 16, color: color),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    cat,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                      color: color,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                        const SizedBox(height: 40),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _detailRow(IconData icon, String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: AppTheme.surfaceVariant.withValues(alpha: 0.5),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppTheme.border),
-            ),
-            child: Icon(icon, size: 20, color: AppTheme.textPrimary),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.textHint,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  value,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.textPrimary,
-                  ),
-                ),
-              ],
             ),
           ),
         ],
